@@ -1,0 +1,16 @@
+# 构建产物
+out/
+*.apk
+*.idsig
+
+# 签名文件，绝对不要提交
+keystore/
+*.jks
+*.keystore
+
+# 断点续传临时文件
+*.part
+
+# 系统垃圾
+.DS_Store
+Thumbs.db

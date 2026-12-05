@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0f1115">
+<title>传到电视</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: #0f1115; color: #e8eaed;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { min-height: 100vh; padding: 18px 16px 40px; max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 4px 0 2px; font-weight: 600; letter-spacing: .5px; }
+  .sub { color: #8b93a1; font-size: 13px; margin-bottom: 18px; }
+  .drop { border: 2px dashed #2c3444; border-radius: 16px; padding: 28px 16px;
+    text-align: center; transition: .15s; background: #151922; }
+  .drop.hot { border-color: #3ddc84; background: #16241c; }
+  .drop .big { font-size: 17px; color: #e8eaed; margin-bottom: 6px; }
+  .drop .hint { font-size: 12px; color: #6b7484; }
+  .btn { display: inline-block; margin-top: 14px; padding: 12px 26px; border-radius: 999px;
+    background: #3ddc84; color: #06120b; font-weight: 600; font-size: 15px; border: 0; }
+  .btn:active { opacity: .8; }
+  .list { margin-top: 20px; }
+  .item { background: #151922; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; }
+  .name { flex: 1; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { font-size: 11px; color: #6b7484; margin-left: 10px; white-space: nowrap; }
+  .bar { height: 4px; background: #232a38; border-radius: 2px; margin-top: 10px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; background: #3ddc84; border-radius: 2px;
+    transition: width .12s linear; }
+  .item.done .bar > i { background: #3ddc84; }
+  .item.wait { border: 1px solid #4a3a1a; }
+  .item.wait .meta { color: #ffb454; }
+  .item.err { border: 1px solid #5a2a2a; }
+  .item.err .meta { color: #ff6b6b; }
+  .foot { margin-top: 26px; font-size: 11px; color: #4d5563; line-height: 1.7; text-align: center; }
+  .count { font-size: 12px; color: #8b93a1; margin-top: 14px; text-align: right; }
+  input[type=file] { display: none; }
+</style>
+</head>
+<body>
+  <h1>传到电视</h1>
+  <div class="sub">选择文件，直接传进电视的 FastDrop 文件夹</div>
+
+  <div class="drop" id="drop">
+    <div class="big">点这里选文件</div>
+    <div class="hint">支持多选，也可以把文件拖进来</div>
+    <button class="btn" id="pick">选择文件</button>
+    <input type="file" id="f" multiple>
+  </div>
+
+  <div class="list" id="list"></div>
+  <div class="count" id="count"></div>
+
+  <div class="foot">手机和电视需要连同一个 WiFi<br>传完的文件在电视的 Download/FastDrop 目录<br>网络断了不用慌，点一下就能接着传</div>
+
+<script>
+(function () {
+  var input = document.getElementById('f');
+  var pick = document.getElementById('pick');
+  var drop = document.getElementById('drop');
+  var list = document.getElementById('list');
+  var countEl = document.getElementById('count');
+  var queue = [];
+  var active = null;
+  var doneCount = 0;
+  var waitingCount = 0;
+
+  function fmt(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function updateCount() {
+    var total = doneCount + waitingCount + queue.length + (active ? 1 : 0);
+    if (total === 0) { countEl.textContent = ''; return; }
+    var s = '完成 ' + doneCount;
+    if (waitingCount) s += ' · 待续传 ' + waitingCount;
+    s += ' / ' + total;
+    countEl.textContent = s;
+  }
+
+  pick.onclick = function (e) { e.stopPropagation(); input.click(); };
+  drop.onclick = function () { input.click(); };
+  input.onchange = function () { add(input.files); input.value = ''; };
+
+  drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.className = 'drop hot'; });
+  drop.addEventListener('dragleave', function () { drop.className = 'drop'; });
+  drop.addEventListener('drop', function (e) {
+    e.preventDefault();
+    drop.className = 'drop';
+    if (e.dataTransfer && e.dataTransfer.files) add(e.dataTransfer.files);
+  });
+
+  function add(files) {
+    for (var i = 0; i < files.length; i++) {
+      queue.push(makeJob(files[i]));
+    }
+    updateCount();
+    pump();
+  }
+
+  function makeJob(file) {
+    var el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = '<div class="row"><div class="name"></div><div class="meta"></div></div>' +
+      '<div class="bar"><i></i></div>';
+    el.getElementsByClassName('name')[0].textContent = file.name;
+    el.getElementsByClassName('meta')[0].textContent = fmt(file.size);
+    list.insertBefore(el, list.firstChild);
+    return {
+      file: file,
+      el: el,
+      bar: el.getElementsByTagName('i')[0],
+      meta: el.getElementsByClassName('meta')[0],
+      auto: 0,
+      offset: 0
+    };
+  }
+
+  function pump() {
+    if (active || queue.length === 0) { updateCount(); return; }
+    active = queue.shift();
+    updateCount();
+    start(active);
+  }
+
+  function start(job) {
+    job.el.className = 'item';
+    job.meta.textContent = '准备中…';
+    probe(job, function (offset) {
+      if (offset >= job.file.size) { done(job); return; }
+      if (offset > 0 && !job.file.slice) {
+        // 老浏览器不支持切片，只能从头来
+        offset = 0;
+      }
+      mid(job, offset);
+    });
+  }
+
+  function probe(job, cb) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'api/probe?name=' + encodeURIComponent(job.file.name) +
+      '&size=' + job.file.size, true);
+    xhr.onload = function () {
+      var off = 0;
+      try { off = JSON.parse(xhr.responseText).offset || 0; } catch (e) {}
+      cb(off);
+    };
+    xhr.onerror = function () { cb(0); };
+    xhr.send();
+  }
+
+  function mid(job, offset) {
+    var xhr = new XMLHttpRequest();
+    var total = job.file.size;
+    var lastT = +new Date();
+    var lastB = offset;
+
+    xhr.open('POST', 'upload', true);
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(job.file.name));
+    xhr.setRequestHeader('X-File-Size', String(total));
+    xhr.setRequestHeader('X-File-Offset', String(offset));
+
+    xhr.upload.onprogress = function (e) {
+      if (!e.lengthComputable) return;
+      var loaded = offset + e.loaded;
+      var p = loaded / total;
+      job.bar.style.width = (p * 100).toFixed(1) + '%';
+      var now = +new Date();
+      var rate = '';
+      if (now - lastT > 400 && lastB > 0) {
+        rate = ' · ' + fmt((loaded - lastB) / ((now - lastT) / 1000)) + '/s';
+        lastT = now;
+        lastB = loaded;
+      }
+      job.meta.textContent = fmt(loaded) + ' / ' + fmt(total) + ' · ' +
+        Math.floor(p * 100) + '%' + rate;
+    };
+
+    xhr.onload = function () {
+      var j = null;
+      try { j = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status === 409 && j && typeof j.expected === 'number') {
+        job.auto++;
+        if (job.auto <= 3) { mid(job, j.expected); return; }
+        interrupted(job, '进度对不上，请重新选择文件');
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && j && j.ok) {
+        done(job);
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && j && j.partial) {
+        interrupted(job, '传了一半，点这里继续');
+        return;
+      }
+      interrupted(job, '电视端拒绝：' + (j && j.error ? j.error : 'HTTP ' + xhr.status));
+    };
+
+    xhr.onerror = function () {
+      if (job.auto < 3) {
+        job.auto++;
+        job.meta.textContent = '连接中断，重连中…（第 ' + job.auto + ' 次）';
+        setTimeout(function () { start(job); }, 700 * job.auto);
+        return;
+      }
+      interrupted(job, '网络不通，点这里继续');
+    };
+
+    job.bar.style.width = (offset / total * 100).toFixed(1) + '%';
+    job.meta.textContent = offset > 0 ? '接着上次继续传…' : '上传中…';
+    var blob = offset > 0 && job.file.slice ? job.file.slice(offset) : job.file;
+    xhr.send(blob);
+  }
+
+  function done(job) {
+    job.el.className = 'item done';
+    job.el.onclick = null;
+    job.bar.style.width = '100%';
+    job.meta.textContent = '已保存到电视';
+    doneCount++;
+    active = null;
+    updateCount();
+    pump();
+  }
+
+  function interrupted(job, msg) {
+    job.el.className = 'item wait';
+    job.meta.textContent = msg;
+    waitingCount++;
+    job.el.onclick = function (e) {
+      e.stopPropagation();
+      waitingCount--;
+      job.el.className = 'item';
+      job.el.onclick = null;
+      job.auto = 0;
+      job.meta.textContent = '重新连接…';
+      // 重新探测后从断点继续
+      probe(job, function (offset) {
+        if (offset >= job.file.size) { done(job); return; }
+        mid(job, offset);
+      });
+    };
+    active = null;
+    updateCount();
+    pump();
+  }
+})();
+</script>
+</body>
+</html>
